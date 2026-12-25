@@ -16,16 +16,20 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout repository
+      - name: Checkout target repository
         uses: actions/checkout@v4
+        with:
+          path: target-repo
+          persist-credentials: false
 
-      - name: Checkout LOYUT guard scripts
+      - name: Checkout LOYUT guard scripts (isolated directory)
         uses: actions/checkout@v4
         with:
           repository: loyut-labs/.github
           ref: ${{ inputs.guard_ref }}
-          path: .loyut-guard
+          path: loyut-guard-scripts
           sparse-checkout: scripts
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -33,10 +37,10 @@ jobs:
           node-version: "22"
 
       - name: Check PR branch naming
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
         env:
           GITHUB_HEAD_REF: ${{ github.head_ref }}
-        run: node .loyut-guard/scripts/check-branch-name.mjs
+        run: node loyut-guard-scripts/scripts/check-branch-name.mjs
 
       - name: Run repository & secret guard
-        run: node .loyut-guard/scripts/check-repo-guard.mjs --dir .
+        run: node loyut-guard-scripts/scripts/check-repo-guard.mjs --dir target-repo

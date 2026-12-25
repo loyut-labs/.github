@@ -40,18 +40,23 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Setup Rust toolchain
+      - name: Setup pinned Rust toolchain
+        id: toolchain
         run: |
-          if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
-            rustup show active-toolchain || rustup show
-            rustup component add rustfmt clippy || true
-          else
-            rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-            rustup default stable
+          set -euo pipefail
+          if [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ] && [ ! -f "$GITHUB_WORKSPACE/rust-toolchain.toml" ] && [ ! -f "$GITHUB_WORKSPACE/rust-toolchain" ]; then
+            echo "::error::Missing pinned rust-toolchain.toml (LOYUT requires locked Rust 1.100.1; floating stable fallback is forbidden)."
+            exit 1
           fi
-          rustc --version
+          rustup show active-toolchain || rustup show
+          rustup component add rustfmt clippy || true
+          rustc_ver="$(rustc --version)"
+          echo "$rustc_ver"
           cargo --version
+          echo "rustc_hash=$(printf '%s' "$rustc_ver" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo registry and build artifacts
         uses: actions/cache@v4
@@ -61,9 +66,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             ${{ inputs.working_directory }}/target/
-          key: cargo-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.working_directory), format('{0}/rust-toolchain.toml', inputs.working_directory)) }}
+          key: cargo-${{ runner.os }}-${{ inputs.working_directory }}-${{ steps.toolchain.outputs.rustc_hash }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.working_directory), format('{0}/rust-toolchain.toml', inputs.working_directory), 'rust-toolchain.toml') }}
           restore-keys: |
-            cargo-${{ runner.os }}-
+            cargo-${{ runner.os }}-${{ inputs.working_directory }}-${{ steps.toolchain.outputs.rustc_hash }}-
 
       - name: Check formatting
         if: inputs.run_fmt
