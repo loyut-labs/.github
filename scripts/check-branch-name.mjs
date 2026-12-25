@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const validBranch = /^(?:feat|fix|ops|docs|chore|refactor|ci|test)\/(?:[1-9]\d*-)?[a-z0-9]+(?:-[a-z0-9]+)*$/u;
-const exemptBranch = /^(?:dependabot\/|revert-)\S+$/u;
+const exemptBranch = /^(?:dependabot\/[a-z0-9._/-]+|revert-[1-9]\d*-[a-z0-9._/-]+)$/u;
 
 export function checkBranchName(name) {
   if (typeof name !== 'string' || !(validBranch.test(name) || exemptBranch.test(name))) {
@@ -13,7 +14,7 @@ export function checkBranchName(name) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     checkBranchName(process.env.GITHUB_HEAD_REF);
     console.log(`Branch name OK: ${process.env.GITHUB_HEAD_REF}`);

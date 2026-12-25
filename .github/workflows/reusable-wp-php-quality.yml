@@ -18,11 +18,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Detect tracked PHP files
         id: detect
         run: |
-          if [ -n "$(git ls-files '*.php')" ]; then
+          set -euo pipefail
+          php_names="$(git ls-files -z '*.php' | tr -d '\0')"
+          if [ -n "$php_names" ]; then
             echo "has_php=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_php=false" >> "$GITHUB_OUTPUT"
@@ -37,13 +41,13 @@ jobs:
           tools: none
           coverage: none
 
-      - name: Run PHP syntax check (php -l)
+      - name: Run PHP syntax check (php -n -l)
         if: steps.detect.outputs.has_php == 'true'
         run: |
           set -euo pipefail
           failed=0
           while IFS= read -r -d '' file; do
-            if ! php -l "$file"; then
+            if ! php -n -l -- "./$file" </dev/null; then
               failed=1
             fi
           done < <(git ls-files -z '*.php')
