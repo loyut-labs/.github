@@ -13,6 +13,7 @@ jobs:
   php-quality:
     name: WordPress PHP Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -41,13 +42,13 @@ jobs:
           tools: none
           coverage: none
 
-      - name: Run PHP syntax check (php -n -l)
+      - name: Run PHP syntax check (php -n -l -f)
         if: steps.detect.outputs.has_php == 'true'
         run: |
           set -euo pipefail
           failed=0
           while IFS= read -r -d '' file; do
-            if ! php -n -l -- "./$file" </dev/null; then
+            if ! php -n -l -f "./$file" </dev/null; then
               failed=1
             fi
           done < <(git ls-files -z '*.php')
