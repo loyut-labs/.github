@@ -1,0 +1,78 @@
+name: Reusable Rust Quality Gate
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Directory containing Cargo.toml
+        required: false
+        type: string
+        default: "."
+      run_fmt:
+        description: Run cargo fmt --all -- --check
+        required: false
+        type: boolean
+        default: true
+      run_clippy:
+        description: Run cargo clippy --workspace --all-targets -- -D warnings
+        required: false
+        type: boolean
+        default: true
+      run_tests:
+        description: Run cargo test --workspace
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  rust-quality:
+    name: Rust Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        run: |
+          if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
+            rustup show active-toolchain || rustup show
+            rustup component add rustfmt clippy || true
+          else
+            rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+            rustup default stable
+          fi
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            ${{ inputs.working_directory }}/target/
+          key: cargo-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.working_directory), format('{0}/rust-toolchain.toml', inputs.working_directory)) }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Check formatting
+        if: inputs.run_fmt
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        if: inputs.run_clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        if: inputs.run_tests
+        run: cargo test --workspace

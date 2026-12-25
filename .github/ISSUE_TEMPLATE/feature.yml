@@ -1,0 +1,25 @@
+name: Feature / Semantic Capability
+description: Propose a new feature, semantic domain extension, or WP/Woo kit capability
+labels: ["feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & Context
+      description: What problem does this solve? Which of the 7 semantic domains does it touch?
+    validations:
+      required: true
+  - type: textarea
+    id: community_source
+    attributes:
+      label: WP/Woo Community Standard Reference
+      description: Link or name the official WordPress/WooCommerce spec (`theme.json`, `block.json`, Store API, etc.) this aligns with.
+    validations:
+      required: false
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Measurable done criteria (including performance/cache/security constraints).
+    validations:
+      required: true

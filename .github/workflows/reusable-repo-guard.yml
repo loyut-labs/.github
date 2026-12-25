@@ -1,0 +1,42 @@
+name: Reusable Repo Guard
+
+on:
+  workflow_call:
+    inputs:
+      guard_ref:
+        description: Git ref of loyut-labs/.github to load guard scripts from
+        required: false
+        type: string
+        default: v1
+
+jobs:
+  repo-guard:
+    name: Repo & Secret Guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout LOYUT guard scripts
+        uses: actions/checkout@v4
+        with:
+          repository: loyut-labs/.github
+          ref: ${{ inputs.guard_ref }}
+          path: .loyut-guard
+          sparse-checkout: scripts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check PR branch naming
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_HEAD_REF: ${{ github.head_ref }}
+        run: node .loyut-guard/scripts/check-branch-name.mjs
+
+      - name: Run repository & secret guard
+        run: node .loyut-guard/scripts/check-repo-guard.mjs --dir .
