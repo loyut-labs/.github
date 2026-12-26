@@ -4,18 +4,18 @@
 // 2. Scans tracked text files (UTF-8, UTF-16, UTF-32 & NUL-padded text files) for leaked secrets.
 // 3. Enforces the LOYUT frontend toolchain guard (pnpm + Biome, no Vue/ESLint/Prettier/jQuery).
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const forbiddenPathRules = [
   [
     'WordPress wp-config file (contains DB credentials/salts)',
-    /(?:^|\/)wp-config(?!(?:-sample|-example)\.php$)(?:[-_.][^/]+)?\.php(?:\.[^/]+)?$/iu,
+    /(?:^|\/)(?:\.wp-config[^/]*\.sw[a-z]$|wp-config(?!(?:-sample|-example)\.php$)(?:[^/]*\.php(?:[^/]*)?|[^/]*\.(?:phtml|bak|old|orig|tmp|save))$)/iu,
   ],
   [
     'environment secret file (.env / .envrc)',
-    /(?:^|\/)\.env(?:rc)?(?:\.(?!example$|sample$|template$)[^/]+)?$/iu,
+    /(?:^|\/)(?!\.env(?:rc)?\.(?:example|sample|template)$)\.env(?:rc)?(?:$|[-_.~][^/]*$)/iu,
   ],
   [
     'tracked private key or certificate',
@@ -68,38 +68,86 @@ const disallowedFrontendPackages = new Set([
 ]);
 
 const textExtensions = new Set([
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json', '.yml', '.yaml',
-  '.php', '.rs', '.toml', '.md', '.txt', '.sh', '.bash', '.conf', '.css',
+  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json', '.jsonc', '.json5',
+  '.yml', '.yaml', '.php', '.rs', '.toml', '.md', '.mdx', '.txt', '.sh', '.bash',
+  '.zsh', '.fish', '.ps1', '.conf', '.cfg', '.properties', '.css', '.scss', '.less',
   '.html', '.xml', '.svg', '.sql', '.ini', '.env', '.example', '.sample', '.template',
+  '.tfvars', '.tf', '.hcl', '.csv', '.tsv', '.log', '.bak', '.old', '.orig',
+  '.local', '.secret', '.graphql', '.gql', '.prisma', '.lock',
 ]);
 
-const knownTextBasenames = new Set([
-  'dockerfile',
-  'makefile',
-  'justfile',
-  'procfile',
-  'gemfile',
-  'rakefile',
-  'vagrantfile',
-  'jenkinsfile',
-  'brewfile',
+const binaryExtensions = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tiff',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot', '.pdf', '.zip', '.gz', '.tar',
+  '.tgz', '.bz2', '.xz', '.7z', '.rar', '.mp3', '.mp4', '.webm', '.mov', '.avi',
+  '.wav', '.flac', '.ogg', '.wasm', '.exe', '.dll', '.so', '.dylib', '.a', '.o',
+  '.class', '.jar', '.pyc', '.sqlite', '.sqlite3', '.db', '.bin', '.dmg', '.iso',
 ]);
 
 const MAX_SCAN_BYTES = 10 * 1024 * 1024;
 const MAX_PACKAGE_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_SYMLINK_HOPS = 32;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+const PNPM_PACKAGE_MANAGER_RE = /^pnpm@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+sha(?:256|512)\.[0-9a-f]+)?$/u;
+
+function hasBinaryMagic(buf) {
+  if (buf.length < 4) return false;
+  // PNG
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  // GIF
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
+  // PDF
+  if (buf.length >= 5 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46 && buf[4] === 0x2d) return true;
+  // ZIP / JAR / DOCX
+  if (buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07)) return true;
+  // GZIP
+  if (buf[0] === 0x1f && buf[1] === 0x8b) return true;
+  // WASM
+  if (buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d) return true;
+  // ELF
+  if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+  // Mach-O / Fat Mach-O
+  if (
+    (buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa && (buf[3] === 0xce || buf[3] === 0xcf)) ||
+    ((buf[0] === 0xce || buf[0] === 0xcf) && buf[1] === 0xfa && buf[2] === 0xed && buf[3] === 0xfe) ||
+    (buf[0] === 0xca && buf[1] === 0xfe && buf[2] === 0xba && buf[3] === 0xbe)
+  ) return true;
+  // WOFF / WOFF2
+  if (buf[0] === 0x77 && buf[1] === 0x4f && buf[2] === 0x46 && (buf[3] === 0x46 || buf[3] === 0x32)) return true;
+  // RIFF....WEBP
+  if (
+    buf.length >= 12 &&
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  ) return true;
+  return false;
+}
+
+function readHeaderPrefix(absPath, len = 16) {
+  let fd;
+  try {
+    fd = openSync(absPath, 'r');
+    const header = Buffer.alloc(len);
+    const bytesRead = readSync(fd, header, 0, len, 0);
+    return header.subarray(0, bytesRead);
+  } catch {
+    return Buffer.alloc(0);
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+}
 
 function isTextLikePath(relPath) {
   const base = basename(relPath).toLowerCase();
   const ext = extname(base);
-  return (
-    textExtensions.has(ext) ||
-    base === 'package.json' ||
-    base.startsWith('.') ||
-    ext === '' ||
-    knownTextBasenames.has(base)
-  );
+  if (ext !== '' && binaryExtensions.has(ext)) {
+    return false;
+  }
+  return textExtensions.has(ext) || base.startsWith('.') || ext === '';
 }
 
 export function checkTrackedPath(relPath) {
@@ -142,37 +190,59 @@ function decodeUtf16Be(buf, offset) {
   return swapped.toString('utf16le').replaceAll('\0', '');
 }
 
+function uniqueStrings(list) {
+  return [...new Set(list.filter((s) => s.length > 0))];
+}
+
+function stripUtf8Bom(text) {
+  return text.startsWith('\ufeff') ? text.slice(1) : text;
+}
+
 function decodeTextCandidates(buf, relPath) {
-  // UTF-32LE BOM (FF FE 00 00) collides with UTF-16LE BOM (FF FE) followed by a leading NUL (00 00).
-  // Decode BOTH interpretations so neither UTF-32LE nor NUL-prefixed UTF-16LE can evade secret scanning.
+  const ext = extname(basename(relPath).toLowerCase());
+  if (ext !== '' && binaryExtensions.has(ext)) {
+    return [];
+  }
+
+  // Always include a NUL-stripped UTF-8 fallback on BOM-prefixed buffers so fake BOMs
+  // (e.g. FF FE + UTF-8 secret) and odd-byte-shifted UTF-16/UTF-32 payloads cannot evade secret scans.
   if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0x00 && buf[3] === 0x00) {
     const utf32 = decodeUtf32(buf, true);
     const evenLen = (buf.length - 2) & ~1;
     const utf16 = buf.subarray(2, 2 + evenLen).toString('utf16le').replaceAll('\0', '');
-    return utf32 === utf16 ? [utf32] : [utf32, utf16];
+    const utf8Fallback = buf.subarray(4).toString('utf8').replaceAll('\0', '');
+    return uniqueStrings([utf32, utf16, utf8Fallback]);
   }
-  // UTF-32BE BOM (00 00 FE FF) can also mask two leading NUL bytes before a UTF-16BE BOM (FE FF).
   if (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff) {
     const utf32 = decodeUtf32(buf, false);
     const utf16 = decodeUtf16Be(buf, 4);
-    return utf32 === utf16 ? [utf32] : [utf32, utf16];
+    const utf8Fallback = buf.subarray(4).toString('utf8').replaceAll('\0', '');
+    return uniqueStrings([utf32, utf16, utf8Fallback]);
   }
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
     const evenLen = (buf.length - 2) & ~1;
-    return [buf.subarray(2, 2 + evenLen).toString('utf16le').replaceAll('\0', '')];
+    const utf16 = buf.subarray(2, 2 + evenLen).toString('utf16le').replaceAll('\0', '');
+    const utf8Fallback = buf.subarray(2).toString('utf8').replaceAll('\0', '');
+    return uniqueStrings([utf16, utf8Fallback]);
   }
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    return [decodeUtf16Be(buf, 2)];
+    const utf16 = decodeUtf16Be(buf, 2);
+    const utf8Fallback = buf.subarray(2).toString('utf8').replaceAll('\0', '');
+    return uniqueStrings([utf16, utf8Fallback]);
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return [buf.subarray(3).toString('utf8').replaceAll('\0', '')];
+  }
+
+  if (hasBinaryMagic(buf)) {
+    return [];
   }
 
   const hasNull = buf.includes(0);
   if (hasNull) {
-    if (isTextLikePath(relPath)) {
-      return [buf.toString('utf8').replaceAll('\0', '')];
-    }
-    return [];
+    return [buf.toString('utf8').replaceAll('\0', '')];
   }
-  return [buf.toString('utf8')];
+  return [stripUtf8Bom(buf.toString('utf8'))];
 }
 
 function inspectDepSpec(depName, spec, relPath, findings) {
@@ -215,11 +285,11 @@ function checkPackageJson(text, relPath, findings) {
     if (Object.hasOwn(pkg, 'prettier')) {
       findings.push({ path: relPath, line: 1, reason: 'disallowed inline prettier config in package.json (use biome.json)' });
     }
-    if (typeof pkg.packageManager === 'string' && !pkg.packageManager.startsWith('pnpm@')) {
+    if (typeof pkg.packageManager === 'string' && !PNPM_PACKAGE_MANAGER_RE.test(pkg.packageManager)) {
       findings.push({
         path: relPath,
         line: 1,
-        reason: `disallowed packageManager "${pkg.packageManager}" (must use pnpm@...)`,
+        reason: `disallowed or malformed packageManager ${JSON.stringify(pkg.packageManager)} (must use pinned pnpm@<semver>)`,
       });
     }
 
@@ -277,7 +347,10 @@ export function scanFileContent(absPath, relPath) {
   }
   if (stat.size > MAX_SCAN_BYTES) {
     if (isTextLikePath(relPath)) {
-      findings.push({ path: relPath, line: 1, reason: 'tracked text file exceeds 10 MiB secret-scan limit' });
+      const ext = extname(basename(relPath).toLowerCase());
+      if (ext !== '' || !hasBinaryMagic(readHeaderPrefix(absPath))) {
+        findings.push({ path: relPath, line: 1, reason: 'tracked text file exceeds 10 MiB secret-scan limit' });
+      }
     }
     return findings;
   }
@@ -285,6 +358,9 @@ export function scanFileContent(absPath, relPath) {
   const buf = readFileSync(absPath);
   const candidates = decodeTextCandidates(buf, relPath);
   if (candidates.length === 0) {
+    if (isPkgJson) {
+      findings.push({ path: relPath, line: 1, reason: 'invalid or non-text package.json' });
+    }
     return findings;
   }
 
@@ -315,15 +391,42 @@ export function scanFileContent(absPath, relPath) {
   }
 
   if (isPkgJson) {
-    const jsonCandidate = candidates.find((c) => {
+    const hasNonUtf8Bom =
+      (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) ||
+      (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) ||
+      (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff);
+    if (hasNonUtf8Bom || buf.includes(0)) {
+      findings.push({
+        path: relPath,
+        line: 1,
+        reason: 'package.json must be UTF-8 encoded without NUL bytes',
+      });
+    }
+
+    let parsedAny = false;
+    const pkgFindings = [];
+    const seenPkgReasons = new Set();
+    for (const candidate of candidates) {
       try {
-        JSON.parse(c);
-        return true;
+        JSON.parse(candidate);
       } catch {
-        return false;
+        continue;
       }
-    });
-    checkPackageJson(jsonCandidate ?? candidates[0], relPath, findings);
+      parsedAny = true;
+      const localFindings = [];
+      checkPackageJson(candidate, relPath, localFindings);
+      for (const f of localFindings) {
+        if (!seenPkgReasons.has(f.reason)) {
+          seenPkgReasons.add(f.reason);
+          pkgFindings.push(f);
+        }
+      }
+    }
+    if (!parsedAny) {
+      findings.push({ path: relPath, line: 1, reason: 'invalid JSON in package.json' });
+    } else {
+      findings.push(...pkgFindings);
+    }
   }
 
   return findings;

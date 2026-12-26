@@ -12,6 +12,7 @@ jobs:
   repo-guard:
     name: Repo & Secret Guard
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,6 +44,8 @@ jobs:
     needs: [repo-guard]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Verify required upstream checks succeeded
         env:
