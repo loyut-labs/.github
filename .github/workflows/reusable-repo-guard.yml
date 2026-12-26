@@ -43,5 +43,13 @@ jobs:
           GITHUB_HEAD_REF: ${{ github.head_ref }}
         run: node loyut-guard-scripts/scripts/check-branch-name.mjs
 
+      - name: Check Conventional Commits PR title
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          GITHUB_PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node loyut-guard-scripts/scripts/check-pr-title.mjs
+
       - name: Run repository & secret guard
         run: node loyut-guard-scripts/scripts/check-repo-guard.mjs --dir target-repo
