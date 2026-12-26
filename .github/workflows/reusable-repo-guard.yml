@@ -44,7 +44,9 @@ jobs:
         run: node loyut-guard-scripts/scripts/check-branch-name.mjs
 
       - name: Check Conventional Commits PR title
-        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           GITHUB_PR_TITLE: ${{ github.event.pull_request.title }}
         run: node loyut-guard-scripts/scripts/check-pr-title.mjs

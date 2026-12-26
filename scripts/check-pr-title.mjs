@@ -5,8 +5,13 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const CONVENTIONAL_PR_TITLE_RE =
-  /^(?:feat|fix|perf|refactor|docs|ci|chore|ops|test|build|revert)(?:\([a-z0-9][a-z0-9._/-]*\))?!?:\s+\S.*$/u;
-const GITHUB_REVERT_TITLE_RE = /^Revert\s+".+"$/u;
+  /^(?:feat|fix|perf|refactor|docs|ci|chore|ops|test|build|revert)(?:\([a-z0-9][a-z0-9._/-]*(?:,[a-z0-9][a-z0-9._/-]*)*\))?!?: \S.*$/u;
+const GITHUB_REVERT_TITLE_RE = /^Revert ".*\S.*"$/u;
+const CONTROL_OR_LINE_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/u;
+
+function escapeGhaData(value) {
+  return String(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+}
 
 export function checkPrTitle(title) {
   if (typeof title !== 'string') {
@@ -16,13 +21,13 @@ export function checkPrTitle(title) {
   if (trimmed.length === 0 || trimmed !== title) {
     throw new Error('PR title must not be empty or contain leading/trailing whitespace.');
   }
-  if (trimmed.includes('\n') || trimmed.includes('\r')) {
-    throw new Error('PR title must be a single line.');
+  if (CONTROL_OR_LINE_SEP_RE.test(trimmed)) {
+    throw new Error('PR title must be a single line with no control characters.');
   }
   if (!(CONVENTIONAL_PR_TITLE_RE.test(trimmed) || GITHUB_REVERT_TITLE_RE.test(trimmed))) {
     throw new Error(
-      'PR title must follow Conventional Commits (<type>[(<scope>)][!]: <summary>), ' +
-        'e.g. "feat(compiler): add WCAG dual-surface solver" or "fix(handoff)!: require strict cart token". ' +
+      'PR title must follow Conventional Commits (<type>[(<scope>[,<scope>...])][!]: <summary>), ' +
+        'e.g. "feat(compiler,schema): add WCAG dual-surface solver" or "fix(handoff)!: require strict cart token". ' +
         'Allowed types: feat, fix, perf, refactor, docs, ci, chore, ops, test, build, revert.',
     );
   }
@@ -44,7 +49,7 @@ if (isMainModule()) {
     checkPrTitle(process.env.GITHUB_PR_TITLE);
     console.log(`PR title OK: ${process.env.GITHUB_PR_TITLE}`);
   } catch (error) {
-    console.error(`::error::${error.message}`);
+    console.error(`::error::${escapeGhaData(error.message)}`);
     process.exitCode = 1;
   }
 }
