@@ -82,7 +82,7 @@ jobs:
           fi
 
           if [ -n "$expected_ver" ]; then
-            if grep -Eq '^[[:space:]]*(channel[[:space:]]*=[[:space:]]*)?"?(stable|beta|nightly)"?[[:space:]]*(#.*)?$' "$toolchain_file"; then
+            if grep -Eq '^[[:space:]]*(channel[[:space:]]*=[[:space:]]*)?["'\'']?(stable|beta|nightly)["'\'']?[[:space:]]*(#.*)?$' "$toolchain_file"; then
               echo "::error::Floating Rust toolchain channel (stable/beta/nightly) is forbidden in ${toolchain_file}; pin exact version ${expected_ver}."
               exit 1
             fi

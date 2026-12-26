@@ -190,6 +190,25 @@ test('NUL-padded secrets in dotfiles, extensionless files, and config extensions
     const hiddenPng = join(dir, '.hidden.png');
     writeFileSync(hiddenPng, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('binary-payload')]));
     assert.equal(scanFileContent(hiddenPng, '.hidden.png').length, 0);
+
+    // Pure-ASCII files starting with ASCII binary-magic prefixes (GIF8, wOFF, %PDF-) must still be scanned
+    for (const [name, content] of [
+      ['valid-js-gif8.js', `GIF8: const key = "${SYNTHETIC_AWS_KEY}";\n`],
+      ['valid-js-woff.js', `wOFF = 1; const key = "${SYNTHETIC_AWS_KEY}";\n`],
+      ['valid-md-pdf.md', `%PDF-1.7 notes\nAWS_ACCESS_KEY_ID=${SYNTHETIC_AWS_KEY}\n`],
+    ]) {
+      const p = join(dir, name);
+      writeFileSync(p, content, 'utf8');
+      assert.ok(
+        scanFileContent(p, name).some((f) => f.reason.includes('AWS access key')),
+        `expected secret finding in ${name}`,
+      );
+    }
+
+    // Binary magic + NUL in an extensionless ELF binary is skipped
+    const elfPath = join(dir, 'tool-bin');
+    writeFileSync(elfPath, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00]), Buffer.from(SYNTHETIC_AWS_KEY)]));
+    assert.equal(scanFileContent(elfPath, 'tool-bin').length, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -217,13 +236,20 @@ test('package.json guards reject UTF-32/UTF-16 polyglots, malformed packageManag
       `expected disallowed vue dependency to be caught across candidates, got: ${JSON.stringify(polyFindings)}`,
     );
 
-    // 2. Malformed packageManager with newline injection
+    // 2. Malformed or non-string packageManager
     const badPmPath = join(dir, 'bad-pm.json');
     writeFileSync(badPmPath, JSON.stringify({ name: 'demo', packageManager: 'pnpm@12.29.0\nhas_package=false' }));
     const badPmFindings = scanFileContent(badPmPath, 'package.json');
     assert.ok(
       badPmFindings.some((f) => f.reason.includes('malformed packageManager')),
       `expected malformed packageManager rejection, got: ${JSON.stringify(badPmFindings)}`,
+    );
+
+    const numPmPath = join(dir, 'num-pm.json');
+    writeFileSync(numPmPath, JSON.stringify({ name: 'demo', packageManager: 123 }));
+    assert.ok(
+      scanFileContent(numPmPath, 'package.json').some((f) => f.reason.includes('malformed packageManager')),
+      'expected non-string packageManager rejection',
     );
 
     // 3. Valid UTF-8 BOM package.json parses cleanly without false positive

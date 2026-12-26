@@ -234,12 +234,11 @@ function decodeTextCandidates(buf, relPath) {
     return [buf.subarray(3).toString('utf8').replaceAll('\0', '')];
   }
 
-  if (hasBinaryMagic(buf)) {
-    return [];
-  }
-
   const hasNull = buf.includes(0);
   if (hasNull) {
+    if (!textExtensions.has(ext) && hasBinaryMagic(buf)) {
+      return [];
+    }
     return [buf.toString('utf8').replaceAll('\0', '')];
   }
   return [stripUtf8Bom(buf.toString('utf8'))];
@@ -285,7 +284,11 @@ function checkPackageJson(text, relPath, findings) {
     if (Object.hasOwn(pkg, 'prettier')) {
       findings.push({ path: relPath, line: 1, reason: 'disallowed inline prettier config in package.json (use biome.json)' });
     }
-    if (typeof pkg.packageManager === 'string' && !PNPM_PACKAGE_MANAGER_RE.test(pkg.packageManager)) {
+    if (
+      Object.hasOwn(pkg, 'packageManager') &&
+      pkg.packageManager !== undefined &&
+      (typeof pkg.packageManager !== 'string' || !PNPM_PACKAGE_MANAGER_RE.test(pkg.packageManager))
+    ) {
       findings.push({
         path: relPath,
         line: 1,
