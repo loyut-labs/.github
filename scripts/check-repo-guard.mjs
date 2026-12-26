@@ -4,7 +4,7 @@
 // 2. Scans tracked text files (UTF-8, UTF-16, UTF-32 & NUL-padded text files) for leaked secrets.
 // 3. Enforces the LOYUT frontend toolchain guard (pnpm + Biome, no Vue/ESLint/Prettier/jQuery).
 import { execFileSync } from 'node:child_process';
-import { closeSync, lstatSync, openSync, readFileSync, readSync, readlinkSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -123,31 +123,6 @@ function hasBinaryMagic(buf) {
     buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
   ) return true;
   return false;
-}
-
-function readHeaderPrefix(absPath, len = 16) {
-  let fd;
-  try {
-    fd = openSync(absPath, 'r');
-    const header = Buffer.alloc(len);
-    const bytesRead = readSync(fd, header, 0, len, 0);
-    return header.subarray(0, bytesRead);
-  } catch {
-    return Buffer.alloc(0);
-  } finally {
-    if (fd !== undefined) {
-      closeSync(fd);
-    }
-  }
-}
-
-function isTextLikePath(relPath) {
-  const base = basename(relPath).toLowerCase();
-  const ext = extname(base);
-  if (ext !== '' && binaryExtensions.has(ext)) {
-    return false;
-  }
-  return textExtensions.has(ext) || base.startsWith('.') || ext === '';
 }
 
 export function checkTrackedPath(relPath) {
@@ -349,12 +324,7 @@ export function scanFileContent(absPath, relPath) {
     return findings;
   }
   if (stat.size > MAX_SCAN_BYTES) {
-    if (isTextLikePath(relPath)) {
-      const ext = extname(basename(relPath).toLowerCase());
-      if (ext !== '' || !hasBinaryMagic(readHeaderPrefix(absPath))) {
-        findings.push({ path: relPath, line: 1, reason: 'tracked text file exceeds 10 MiB secret-scan limit' });
-      }
-    }
+    findings.push({ path: relPath, line: 1, reason: 'tracked file exceeds 10 MiB guard limit' });
     return findings;
   }
 
