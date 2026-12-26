@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+// Enforces Conventional Commits PR titles across loyut-labs repositories so
+// squash-merge commit history drives deterministic Semantic Versioning (SemVer 2.0).
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const CONVENTIONAL_PR_TITLE_RE =
+  /^(?:feat|fix|perf|refactor|docs|ci|chore|ops|test|build|revert)(?:\([a-z0-9][a-z0-9._/-]*\))?!?:\s+\S.*$/u;
+const GITHUB_REVERT_TITLE_RE = /^Revert\s+".+"$/u;
+
+export function checkPrTitle(title) {
+  if (typeof title !== 'string') {
+    throw new Error('PR title must be a non-empty string.');
+  }
+  const trimmed = title.trim();
+  if (trimmed.length === 0 || trimmed !== title) {
+    throw new Error('PR title must not be empty or contain leading/trailing whitespace.');
+  }
+  if (trimmed.includes('\n') || trimmed.includes('\r')) {
+    throw new Error('PR title must be a single line.');
+  }
+  if (!(CONVENTIONAL_PR_TITLE_RE.test(trimmed) || GITHUB_REVERT_TITLE_RE.test(trimmed))) {
+    throw new Error(
+      'PR title must follow Conventional Commits (<type>[(<scope>)][!]: <summary>), ' +
+        'e.g. "feat(compiler): add WCAG dual-surface solver" or "fix(handoff)!: require strict cart token". ' +
+        'Allowed types: feat, fix, perf, refactor, docs, ci, chore, ops, test, build, revert.',
+    );
+  }
+}
+
+function isMainModule() {
+  try {
+    return (
+      Boolean(process.argv[1]) &&
+      realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  try {
+    checkPrTitle(process.env.GITHUB_PR_TITLE);
+    console.log(`PR title OK: ${process.env.GITHUB_PR_TITLE}`);
+  } catch (error) {
+    console.error(`::error::${error.message}`);
+    process.exitCode = 1;
+  }
+}
