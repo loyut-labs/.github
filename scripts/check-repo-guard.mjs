@@ -5,17 +5,17 @@
 // 3. Enforces the LOYUT frontend toolchain guard (pnpm + Biome, no Vue/ESLint/Prettier/jQuery).
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const forbiddenPathRules = [
   [
     'WordPress wp-config file (contains DB credentials/salts)',
-    /(?:^|\/)wp-config(?!(?:-sample|-example)\.php$)(?:-[^/]+)?\.php(?:\.[^/]+)?$/iu,
+    /(?:^|\/)wp-config(?!(?:-sample|-example)\.php$)(?:[-_.][^/]+)?\.php(?:\.[^/]+)?$/iu,
   ],
   [
     'environment secret file (.env / .envrc)',
-    /(?:^|\/)(?:\.envrc|\.env(?:\.(?!example$|sample$|template$)[^/]+)?)$/iu,
+    /(?:^|\/)\.env(?:rc)?(?:\.(?!example$|sample$|template$)[^/]+)?$/iu,
   ],
   [
     'tracked private key or certificate',
@@ -73,10 +73,34 @@ const textExtensions = new Set([
   '.html', '.xml', '.svg', '.sql', '.ini', '.env', '.example', '.sample', '.template',
 ]);
 
+const knownTextBasenames = new Set([
+  'dockerfile',
+  'makefile',
+  'justfile',
+  'procfile',
+  'gemfile',
+  'rakefile',
+  'vagrantfile',
+  'jenkinsfile',
+  'brewfile',
+]);
+
 const MAX_SCAN_BYTES = 10 * 1024 * 1024;
 const MAX_PACKAGE_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_SYMLINK_HOPS = 32;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
+function isTextLikePath(relPath) {
+  const base = basename(relPath).toLowerCase();
+  const ext = extname(base);
+  return (
+    textExtensions.has(ext) ||
+    base === 'package.json' ||
+    base.startsWith('.') ||
+    ext === '' ||
+    knownTextBasenames.has(base)
+  );
+}
 
 export function checkTrackedPath(relPath) {
   const normalized = relPath.replaceAll('\\', '/');
@@ -105,37 +129,50 @@ function decodeUtf32(buf, littleEndian) {
   return out;
 }
 
-function decodeTextBuffer(buf, relPath) {
-  // Handle 4-byte UTF-32 BOMs BEFORE 2-byte UTF-16 BOMs (UTF-32LE starts with FF FE 00 00).
-  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0x00 && buf[3] === 0x00) {
-    return decodeUtf32(buf, true);
+function decodeUtf16Be(buf, offset) {
+  const evenLen = (buf.length - offset) & ~1;
+  if (evenLen <= 0) {
+    return '';
   }
+  const swapped = Buffer.alloc(evenLen);
+  for (let i = 0; i < evenLen; i += 2) {
+    swapped[i] = buf[offset + i + 1];
+    swapped[i + 1] = buf[offset + i];
+  }
+  return swapped.toString('utf16le').replaceAll('\0', '');
+}
+
+function decodeTextCandidates(buf, relPath) {
+  // UTF-32LE BOM (FF FE 00 00) collides with UTF-16LE BOM (FF FE) followed by a leading NUL (00 00).
+  // Decode BOTH interpretations so neither UTF-32LE nor NUL-prefixed UTF-16LE can evade secret scanning.
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0x00 && buf[3] === 0x00) {
+    const utf32 = decodeUtf32(buf, true);
+    const evenLen = (buf.length - 2) & ~1;
+    const utf16 = buf.subarray(2, 2 + evenLen).toString('utf16le').replaceAll('\0', '');
+    return utf32 === utf16 ? [utf32] : [utf32, utf16];
+  }
+  // UTF-32BE BOM (00 00 FE FF) can also mask two leading NUL bytes before a UTF-16BE BOM (FE FF).
   if (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff) {
-    return decodeUtf32(buf, false);
+    const utf32 = decodeUtf32(buf, false);
+    const utf16 = decodeUtf16Be(buf, 4);
+    return utf32 === utf16 ? [utf32] : [utf32, utf16];
   }
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
     const evenLen = (buf.length - 2) & ~1;
-    return buf.subarray(2, 2 + evenLen).toString('utf16le').replaceAll('\0', '');
+    return [buf.subarray(2, 2 + evenLen).toString('utf16le').replaceAll('\0', '')];
   }
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    const evenLen = (buf.length - 2) & ~1;
-    const swapped = Buffer.alloc(evenLen);
-    for (let i = 0; i < evenLen; i += 2) {
-      swapped[i] = buf[i + 3];
-      swapped[i + 1] = buf[i + 2];
-    }
-    return swapped.toString('utf16le').replaceAll('\0', '');
+    return [decodeUtf16Be(buf, 2)];
   }
 
   const hasNull = buf.includes(0);
-  const ext = extname(relPath).toLowerCase();
   if (hasNull) {
-    if (textExtensions.has(ext) || /(?:^|\/)package\.json$/u.test(relPath)) {
-      return buf.toString('utf8').replaceAll('\0', '');
+    if (isTextLikePath(relPath)) {
+      return [buf.toString('utf8').replaceAll('\0', '')];
     }
-    return null;
+    return [];
   }
-  return buf.toString('utf8');
+  return [buf.toString('utf8')];
 }
 
 function inspectDepSpec(depName, spec, relPath, findings) {
@@ -239,45 +276,54 @@ export function scanFileContent(absPath, relPath) {
     return findings;
   }
   if (stat.size > MAX_SCAN_BYTES) {
-    const ext = extname(relPath).toLowerCase();
-    if (textExtensions.has(ext)) {
+    if (isTextLikePath(relPath)) {
       findings.push({ path: relPath, line: 1, reason: 'tracked text file exceeds 10 MiB secret-scan limit' });
     }
     return findings;
   }
 
   const buf = readFileSync(absPath);
-  const text = decodeTextBuffer(buf, relPath);
-  if (text === null) {
+  const candidates = decodeTextCandidates(buf, relPath);
+  if (candidates.length === 0) {
     return findings;
   }
 
-  const lineStarts = [0];
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10) {
-      lineStarts.push(i + 1);
-    }
-  }
-
   const seen = new Set();
-  for (const [name, pattern] of secretPatterns) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-      const line = computeLineNumber(lineStarts, match.index);
-      const key = `${line}:${name}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        findings.push({ path: relPath, line, reason: `possible leaked ${name}` });
+  for (const text of candidates) {
+    const lineStarts = [0];
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) === 10) {
+        lineStarts.push(i + 1);
       }
-      if (match.index === pattern.lastIndex) {
-        pattern.lastIndex += 1;
+    }
+
+    for (const [name, pattern] of secretPatterns) {
+      pattern.lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        const line = computeLineNumber(lineStarts, match.index);
+        const key = `${line}:${name}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          findings.push({ path: relPath, line, reason: `possible leaked ${name}` });
+        }
+        if (match.index === pattern.lastIndex) {
+          pattern.lastIndex += 1;
+        }
       }
     }
   }
 
   if (isPkgJson) {
-    checkPackageJson(text, relPath, findings);
+    const jsonCandidate = candidates.find((c) => {
+      try {
+        JSON.parse(c);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    checkPackageJson(jsonCandidate ?? candidates[0], relPath, findings);
   }
 
   return findings;

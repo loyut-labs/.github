@@ -1,0 +1,160 @@
+name: Reusable Frontend Quality Gate
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Directory containing package.json
+        required: false
+        type: string
+        default: "."
+      node_version:
+        description: Pinned Node.js version for LOYUT frontend tooling
+        required: false
+        type: string
+        default: "26.8.1"
+      pnpm_version:
+        description: Fallback pnpm version when package.json does not declare packageManager
+        required: false
+        type: string
+        default: "12.29.0"
+      run_biome:
+        description: Run Biome lint/format check when biome.json or biome.jsonc exists
+        required: false
+        type: boolean
+        default: true
+      run_typecheck:
+        description: Run pnpm run typecheck when defined in package.json scripts
+        required: false
+        type: boolean
+        default: true
+      run_test:
+        description: Run pnpm run test when defined in package.json scripts
+        required: false
+        type: boolean
+        default: true
+      run_build:
+        description: Run pnpm run build when defined in package.json scripts
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  frontend-quality:
+    name: Frontend Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Detect frontend package and scripts
+        id: detect
+        env:
+          FALLBACK_PNPM_VERSION: ${{ inputs.pnpm_version }}
+          REPO_ROOT: ${{ github.workspace }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          if [ ! -f package.json ]; then
+            echo "has_package=false" >> "$GITHUB_OUTPUT"
+            echo "No package.json found in $(pwd); skipping frontend quality gate."
+            exit 0
+          fi
+
+          if [ ! -f pnpm-lock.yaml ] && [ ! -f "$REPO_ROOT/pnpm-lock.yaml" ]; then
+            echo "::error::Missing pnpm-lock.yaml alongside package.json or repository root (LOYUT requires pnpm with --frozen-lockfile)."
+            exit 1
+          fi
+
+          if [ -f pnpm-lock.yaml ]; then
+            lockfile_rel="${WORKING_DIRECTORY%/}/pnpm-lock.yaml"
+          else
+            lockfile_rel="pnpm-lock.yaml"
+          fi
+          echo "lockfile_path=${lockfile_rel#./}" >> "$GITHUB_OUTPUT"
+
+          echo "has_package=true" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const out = process.env.GITHUB_OUTPUT;
+            const append = (k, v) => fs.appendFileSync(out, `${k}=${v}\n`);
+
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const scripts = pkg && typeof pkg.scripts === "object" && pkg.scripts !== null ? pkg.scripts : {};
+
+            let rootHasPm = false;
+            const rootPkgPath = path.join(process.env.REPO_ROOT, "package.json");
+            if (fs.existsSync(rootPkgPath)) {
+              const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
+              if (typeof rootPkg.packageManager === "string" && rootPkg.packageManager.length > 0) {
+                if (!rootPkg.packageManager.startsWith("pnpm@")) {
+                  console.error(`::error::Root package.json packageManager must use pnpm@..., got ${rootPkg.packageManager}`);
+                  process.exit(1);
+                }
+                rootHasPm = true;
+              }
+            }
+
+            let pnpmVer = process.env.FALLBACK_PNPM_VERSION;
+            if (typeof pkg.packageManager === "string" && pkg.packageManager.length > 0) {
+              if (!pkg.packageManager.startsWith("pnpm@")) {
+                console.error(`::error::package.json packageManager must use pnpm@..., got ${pkg.packageManager}`);
+                process.exit(1);
+              }
+              pnpmVer = pkg.packageManager.slice("pnpm@".length).split("+")[0];
+            }
+
+            append("root_has_package_manager", String(rootHasPm));
+            append("pnpm_version", pnpmVer);
+            append("has_biome", String(fs.existsSync("biome.json") || fs.existsSync("biome.jsonc")));
+            append("has_typecheck", String(typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0));
+            append("has_test", String(typeof scripts.test === "string" && scripts.test.trim().length > 0));
+            append("has_build", String(typeof scripts.build === "string" && scripts.build.trim().length > 0));
+          '
+
+      - name: Setup pnpm (from root packageManager)
+        if: steps.detect.outputs.has_package == 'true' && steps.detect.outputs.root_has_package_manager == 'true'
+        uses: pnpm/action-setup@v4
+
+      - name: Setup pnpm (explicit version)
+        if: steps.detect.outputs.has_package == 'true' && steps.detect.outputs.root_has_package_manager != 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ steps.detect.outputs.pnpm_version }}
+
+      - name: Setup Node.js
+        if: steps.detect.outputs.has_package == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: pnpm
+          cache-dependency-path: ${{ steps.detect.outputs.lockfile_path }}
+
+      - name: Install dependencies (frozen lockfile)
+        if: steps.detect.outputs.has_package == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Biome check
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_biome && steps.detect.outputs.has_biome == 'true'
+        run: pnpm exec biome check .
+
+      - name: Run TypeScript typecheck
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_typecheck && steps.detect.outputs.has_typecheck == 'true'
+        run: pnpm run typecheck
+
+      - name: Run frontend tests
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_test && steps.detect.outputs.has_test == 'true'
+        run: pnpm run test
+
+      - name: Run frontend build
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_build && steps.detect.outputs.has_build == 'true'
+        run: pnpm run build

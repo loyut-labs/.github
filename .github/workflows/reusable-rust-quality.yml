@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: "."
+      expected_rust_version:
+        description: Required pinned Rust compiler version (empty string disables check)
+        required: false
+        type: string
+        default: "1.100.1"
       run_fmt:
         description: Run cargo fmt --all -- --check
         required: false
@@ -45,6 +50,8 @@ jobs:
 
       - name: Setup pinned Rust toolchain
         id: toolchain
+        env:
+          EXPECTED_RUST_VERSION: ${{ inputs.expected_rust_version }}
         run: |
           set -euo pipefail
           if [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ] && [ ! -f "$GITHUB_WORKSPACE/rust-toolchain.toml" ] && [ ! -f "$GITHUB_WORKSPACE/rust-toolchain" ]; then
@@ -56,6 +63,15 @@ jobs:
           rustc_ver="$(rustc --version)"
           echo "$rustc_ver"
           cargo --version
+          if [ -n "$EXPECTED_RUST_VERSION" ]; then
+            case "$rustc_ver" in
+              "rustc ${EXPECTED_RUST_VERSION} "*|"rustc ${EXPECTED_RUST_VERSION}-"*) ;;
+              *)
+                echo "::error::Pinned Rust version mismatch: expected rustc ${EXPECTED_RUST_VERSION}, got '${rustc_ver}'."
+                exit 1
+                ;;
+            esac
+          fi
           echo "rustc_hash=$(printf '%s' "$rustc_ver" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo registry and build artifacts
