@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -262,6 +262,42 @@ test('package.json guards reject UTF-32/UTF-16 polyglots, malformed packageManag
       ]),
     );
     assert.equal(scanFileContent(bomPath, 'package.json').length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10 MiB guard applies unconditionally to unknown extensions, binaries, and text files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loyut-guard-size-'));
+  try {
+    const exactLimit = 10 * 1024 * 1024;
+    const overLimit = exactLimit + 1;
+
+    // Exact 10 MiB boundary must be allowed
+    const exactPath = join(dir, 'exact.bin');
+    writeFileSync(exactPath, '');
+    truncateSync(exactPath, exactLimit);
+    assert.equal(scanFileContent(exactPath, 'exact.bin').length, 0);
+
+    // 10 MiB + 1 must be rejected unconditionally regardless of extension or binary magic
+    for (const rel of ['payload.dat', 'archive.bin', 'oversized.txt']) {
+      const p = join(dir, rel);
+      writeFileSync(p, '');
+      truncateSync(p, overLimit);
+      const findings = scanFileContent(p, rel);
+      assert.ok(
+        findings.some((f) => f.reason.includes('exceeds 10 MiB guard limit')),
+        `expected >10 MiB rejection for ${rel}, got: ${JSON.stringify(findings)}`,
+      );
+    }
+
+    const elfOver = join(dir, 'tool-bin');
+    writeFileSync(elfOver, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    truncateSync(elfOver, overLimit);
+    assert.ok(
+      scanFileContent(elfOver, 'tool-bin').some((f) => f.reason.includes('exceeds 10 MiB guard limit')),
+      'expected >10 MiB rejection for extensionless ELF binary',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -13,6 +13,7 @@ jobs:
   repo-guard:
     name: Repo & Secret Guard
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -34,7 +35,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26.8.1"
 
       - name: Check PR branch naming
         if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
