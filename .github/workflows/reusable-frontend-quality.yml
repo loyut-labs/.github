@@ -220,12 +220,24 @@ jobs:
             const wantTest = process.env.RUN_TEST === "true";
             const wantBuild = process.env.RUN_BUILD === "true";
             const requireScripts = process.env.REQUIRE_SCRIPTS === "true";
-            const reportMissing = requireScripts ? fail : warn;
+            const missingMessages = [];
 
-            if (wantBiome && !hasBiome) reportMissing("Biome check enabled but no biome.json or biome.jsonc found.");
-            if (wantTypecheck && !hasTypecheck) reportMissing("Typecheck enabled but package.json has no scripts.typecheck.");
-            if (wantTest && !hasTest) reportMissing("Tests enabled but package.json has no scripts.test.");
-            if (wantBuild && !hasBuild) reportMissing("Build enabled but package.json has no scripts.build.");
+            if (wantBiome && !hasBiome) missingMessages.push("Biome check enabled but no biome.json or biome.jsonc found.");
+            if (wantTypecheck && !hasTypecheck) missingMessages.push("Typecheck enabled but package.json has no scripts.typecheck.");
+            if (wantTest && !hasTest) missingMessages.push("Tests enabled but package.json has no scripts.test.");
+            if (wantBuild && !hasBuild) missingMessages.push("Build enabled but package.json has no scripts.build.");
+
+            if (missingMessages.length > 0) {
+              if (requireScripts) {
+                for (const msg of missingMessages) {
+                  console.error(`::error::${msg}`);
+                }
+                process.exit(1);
+              }
+              for (const msg of missingMessages) {
+                warn(msg);
+              }
+            }
 
             const anyWanted = wantBiome || wantTypecheck || wantTest || wantBuild;
             const scheduled = (wantBiome && hasBiome) || (wantTypecheck && hasTypecheck) || (wantTest && hasTest) || (wantBuild && hasBuild);

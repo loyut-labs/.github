@@ -19,12 +19,12 @@ on:
         type: boolean
         default: true
       run_clippy:
-        description: Run cargo clippy --workspace --all-targets -- -D warnings
+        description: Run cargo clippy --workspace --all-targets --locked -- -D warnings
         required: false
         type: boolean
         default: true
       run_tests:
-        description: Run cargo test --workspace
+        description: Run cargo test --workspace --locked
         required: false
         type: boolean
         default: true
