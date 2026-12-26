@@ -13,6 +13,7 @@ jobs:
   repo-guard:
     name: Repo & Secret Guard
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
