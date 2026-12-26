@@ -38,6 +38,11 @@ on:
         required: false
         type: boolean
         default: true
+      require_scripts:
+        description: Fail closed if any enabled script (biome/typecheck/test/build) is missing instead of warning
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   frontend-quality:
@@ -64,6 +69,7 @@ jobs:
           RUN_TYPECHECK: ${{ inputs.run_typecheck }}
           RUN_TEST: ${{ inputs.run_test }}
           RUN_BUILD: ${{ inputs.run_build }}
+          REQUIRE_SCRIPTS: ${{ inputs.require_scripts }}
         run: |
           set -euo pipefail
           if [ ! -f package.json ]; then
@@ -213,11 +219,25 @@ jobs:
             const wantTypecheck = process.env.RUN_TYPECHECK === "true";
             const wantTest = process.env.RUN_TEST === "true";
             const wantBuild = process.env.RUN_BUILD === "true";
+            const requireScripts = process.env.REQUIRE_SCRIPTS === "true";
+            const missingMessages = [];
 
-            if (wantBiome && !hasBiome) warn("Biome check enabled but no biome.json or biome.jsonc found.");
-            if (wantTypecheck && !hasTypecheck) warn("Typecheck enabled but package.json has no scripts.typecheck.");
-            if (wantTest && !hasTest) warn("Tests enabled but package.json has no scripts.test.");
-            if (wantBuild && !hasBuild) warn("Build enabled but package.json has no scripts.build.");
+            if (wantBiome && !hasBiome) missingMessages.push("Biome check enabled but no biome.json or biome.jsonc found.");
+            if (wantTypecheck && !hasTypecheck) missingMessages.push("Typecheck enabled but package.json has no scripts.typecheck.");
+            if (wantTest && !hasTest) missingMessages.push("Tests enabled but package.json has no scripts.test.");
+            if (wantBuild && !hasBuild) missingMessages.push("Build enabled but package.json has no scripts.build.");
+
+            if (missingMessages.length > 0) {
+              if (requireScripts) {
+                for (const msg of missingMessages) {
+                  console.error(`::error::${msg}`);
+                }
+                process.exit(1);
+              }
+              for (const msg of missingMessages) {
+                warn(msg);
+              }
+            }
 
             const anyWanted = wantBiome || wantTypecheck || wantTest || wantBuild;
             const scheduled = (wantBiome && hasBiome) || (wantTypecheck && hasTypecheck) || (wantTest && hasTest) || (wantBuild && hasBuild);

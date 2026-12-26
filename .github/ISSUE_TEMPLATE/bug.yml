@@ -1,7 +1,27 @@
 name: Bug Report
-description: Report a defect in loyut-core or loyut-wp-kit
+description: Report a defect in loyut-core, loyut-wp-kit, or org workflows
 labels: ["bug"]
 body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - loyut-core
+        - loyut-wp-kit
+        - cross-repo (core + wp-kit)
+        - .github (shared CI / guard)
+        - .github-private (governance / docs)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Component Versions & Runtime
+      description: Pin exact git tags / SHAs and runtime versions so defects are reproducible.
+      placeholder: "loyut-core@v0.1.x, loyut-wp-kit@v0.1.x, WP 6.6+, Woo 9.x, PHP 8.3"
+    validations:
+      required: true
   - type: textarea
     id: reproduction
     attributes:
