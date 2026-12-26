@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: "."
+      expected_rust_version:
+        description: Required pinned Rust compiler version (empty string disables check)
+        required: false
+        type: string
+        default: "1.100.1"
       run_fmt:
         description: Run cargo fmt --all -- --check
         required: false
@@ -45,17 +50,61 @@ jobs:
 
       - name: Setup pinned Rust toolchain
         id: toolchain
+        env:
+          EXPECTED_RUST_VERSION: ${{ inputs.expected_rust_version }}
+          RUN_FMT: ${{ inputs.run_fmt }}
+          RUN_CLIPPY: ${{ inputs.run_clippy }}
         run: |
           set -euo pipefail
-          if [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ] && [ ! -f "$GITHUB_WORKSPACE/rust-toolchain.toml" ] && [ ! -f "$GITHUB_WORKSPACE/rust-toolchain" ]; then
-            echo "::error::Missing pinned rust-toolchain.toml (LOYUT requires locked Rust 1.100.1; floating stable fallback is forbidden)."
+          expected_raw="$EXPECTED_RUST_VERSION"
+          expected_ver="$(printf '%s' "$expected_raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          if [ -n "$expected_raw" ] && [ -z "$expected_ver" ]; then
+            echo "::error::expected_rust_version cannot be whitespace-only."
             exit 1
           fi
+          case "$expected_ver" in
+            *[[:space:]]*)
+              echo "::error::expected_rust_version must not contain internal whitespace."
+              exit 1
+              ;;
+          esac
+
+          toolchain_file=""
+          for candidate in rust-toolchain.toml rust-toolchain "$GITHUB_WORKSPACE/rust-toolchain.toml" "$GITHUB_WORKSPACE/rust-toolchain"; do
+            if [ -f "$candidate" ]; then
+              toolchain_file="$candidate"
+              break
+            fi
+          done
+          if [ -z "$toolchain_file" ]; then
+            echo "::error::Missing pinned rust-toolchain.toml (LOYUT requires locked Rust ${expected_ver:-pinned version}; floating stable fallback is forbidden)."
+            exit 1
+          fi
+
+          if [ -n "$expected_ver" ]; then
+            if grep -Eq '^[[:space:]]*(channel[[:space:]]*=[[:space:]]*)?["'\'']?(stable|beta|nightly)["'\'']?[[:space:]]*(#.*)?$' "$toolchain_file"; then
+              echo "::error::Floating Rust toolchain channel (stable/beta/nightly) is forbidden in ${toolchain_file}; pin exact version ${expected_ver}."
+              exit 1
+            fi
+          fi
+
           rustup show active-toolchain || rustup show
-          rustup component add rustfmt clippy || true
+          if [ "$RUN_FMT" = "true" ]; then
+            rustup component add rustfmt
+          fi
+          if [ "$RUN_CLIPPY" = "true" ]; then
+            rustup component add clippy
+          fi
           rustc_ver="$(rustc --version)"
           echo "$rustc_ver"
           cargo --version
+          if [ -n "$expected_ver" ]; then
+            read -r rustc_bin rustc_exact_ver _ <<< "$rustc_ver"
+            if [ "$rustc_bin" != "rustc" ] || [ "$rustc_exact_ver" != "$expected_ver" ]; then
+              echo "::error::Pinned Rust version mismatch: expected rustc ${expected_ver}, got '${rustc_ver}'."
+              exit 1
+            fi
+          fi
           echo "rustc_hash=$(printf '%s' "$rustc_ver" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo registry and build artifacts

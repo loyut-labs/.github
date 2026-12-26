@@ -12,6 +12,7 @@ jobs:
   repo-guard:
     name: Repo & Secret Guard
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,12 +30,30 @@ jobs:
           GITHUB_HEAD_REF: ${{ github.head_ref }}
         run: node scripts/check-branch-name.mjs
 
+      - name: Check guard script syntax and unit tests
+        run: |
+          node --check scripts/check-branch-name.mjs
+          node --check scripts/check-repo-guard.mjs
+          node --test scripts/check-repo-guard.test.mjs
+
       - name: Run repository & secret guard
         run: node scripts/check-repo-guard.mjs --dir .
 
   verify:
     name: verify
     needs: [repo-guard]
+    if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - run: echo "LOYUT .github verify passed."
+      - name: Verify required upstream checks succeeded
+        env:
+          REPO_GUARD_RESULT: ${{ needs.repo-guard.result }}
+        run: |
+          set -euo pipefail
+          if [ "$REPO_GUARD_RESULT" != "success" ]; then
+            echo "::error::Upstream job repo-guard did not succeed (result: ${REPO_GUARD_RESULT})."
+            exit 1
+          fi
+          echo "LOYUT .github verify passed."

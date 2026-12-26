@@ -1,0 +1,274 @@
+name: Reusable Frontend Quality Gate
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Directory containing package.json
+        required: false
+        type: string
+        default: "."
+      node_version:
+        description: Pinned Node.js version for LOYUT frontend tooling
+        required: false
+        type: string
+        default: "26.8.1"
+      pnpm_version:
+        description: Fallback pnpm version when package.json does not declare packageManager
+        required: false
+        type: string
+        default: "12.29.0"
+      run_biome:
+        description: Run Biome lint/format check when biome.json or biome.jsonc exists
+        required: false
+        type: boolean
+        default: true
+      run_typecheck:
+        description: Run pnpm run typecheck when defined in package.json scripts
+        required: false
+        type: boolean
+        default: true
+      run_test:
+        description: Run pnpm run test when defined in package.json scripts
+        required: false
+        type: boolean
+        default: true
+      run_build:
+        description: Run pnpm run build when defined in package.json scripts
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  frontend-quality:
+    name: Frontend Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Detect frontend package and scripts
+        id: detect
+        env:
+          FALLBACK_PNPM_VERSION: ${{ inputs.pnpm_version }}
+          REPO_ROOT: ${{ github.workspace }}
+          RUN_BIOME: ${{ inputs.run_biome }}
+          RUN_TYPECHECK: ${{ inputs.run_typecheck }}
+          RUN_TEST: ${{ inputs.run_test }}
+          RUN_BUILD: ${{ inputs.run_build }}
+        run: |
+          set -euo pipefail
+          if [ ! -f package.json ]; then
+            echo "has_package=false" >> "$GITHUB_OUTPUT"
+            echo "No package.json found in $(pwd); skipping frontend quality gate."
+            exit 0
+          fi
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+            const PNPM_PM_RE = /^pnpm@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+sha(?:256|512)\.[0-9a-f]+)?$/;
+
+            const out = process.env.GITHUB_OUTPUT;
+            const fail = (msg) => {
+              const safe = String(msg).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+              console.error(`::error::${safe}`);
+              process.exit(1);
+            };
+            const warn = (msg) => {
+              const safe = String(msg).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+              console.warn(`::warning::${safe}`);
+            };
+            const append = (k, v) => {
+              const s = String(v);
+              if (/[\r\n]/.test(s)) {
+                fail(`Refusing to write multiline value for output ${k}`);
+              }
+              fs.appendFileSync(out, `${k}=${s}\n`);
+            };
+            const readJsonObject = (filePath) => {
+              const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+              if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+                fail(`${filePath} root must be a JSON object`);
+              }
+              return parsed;
+            };
+            const extractPnpmSpec = (pkgObj, label) => {
+              let hasPmField = false;
+              let version = null;
+              if (Object.prototype.hasOwnProperty.call(pkgObj, "packageManager") && pkgObj.packageManager !== undefined) {
+                if (typeof pkgObj.packageManager !== "string") {
+                  fail(`${label} packageManager must be a string`);
+                }
+                const m = PNPM_PM_RE.exec(pkgObj.packageManager);
+                if (!m) {
+                  fail(`${label} packageManager must use pinned pnpm@<semver>, got ${JSON.stringify(pkgObj.packageManager)}`);
+                }
+                hasPmField = true;
+                version = m[1];
+              }
+              const devPm = pkgObj.devEngines && typeof pkgObj.devEngines === "object" ? pkgObj.devEngines.packageManager : null;
+              if (devPm && typeof devPm === "object" && typeof devPm.name === "string") {
+                if (devPm.name !== "pnpm") {
+                  fail(`${label} devEngines.packageManager must be pnpm, got ${JSON.stringify(devPm.name)}`);
+                }
+                hasPmField = true;
+              }
+              return { hasPmField, version };
+            };
+
+            const fallbackVer = (process.env.FALLBACK_PNPM_VERSION || "").trim();
+            if (!SEMVER_RE.test(fallbackVer)) {
+              fail(`Invalid pnpm_version input ${JSON.stringify(process.env.FALLBACK_PNPM_VERSION)}`);
+            }
+
+            const repoRoot = fs.realpathSync(process.env.REPO_ROOT);
+            const workDir = fs.realpathSync(process.cwd());
+            const relFromRoot = path.relative(repoRoot, workDir);
+            if (relFromRoot === ".." || relFromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relFromRoot)) {
+              fail("working_directory escapes repository root");
+            }
+
+            // Locate nearest pnpm-lock.yaml (local for isolated package, or ancestor paired with pnpm-workspace.yaml).
+            let lockfileAbs = null;
+            let workspaceRoot = null;
+            let cursor = workDir;
+            while (true) {
+              const candidateLock = path.join(cursor, "pnpm-lock.yaml");
+              if (fs.existsSync(candidateLock)) {
+                if (cursor === workDir) {
+                  lockfileAbs = candidateLock;
+                  if (fs.existsSync(path.join(cursor, "pnpm-workspace.yaml"))) {
+                    workspaceRoot = cursor;
+                  }
+                  break;
+                }
+                if (fs.existsSync(path.join(cursor, "pnpm-workspace.yaml"))) {
+                  lockfileAbs = candidateLock;
+                  workspaceRoot = cursor;
+                  break;
+                }
+              }
+              if (cursor === repoRoot) break;
+              const parent = path.dirname(cursor);
+              if (parent === cursor) break;
+              cursor = parent;
+            }
+
+            if (!lockfileAbs) {
+              fail("Missing pnpm-lock.yaml in working_directory or enclosing pnpm workspace (LOYUT requires pnpm with --frozen-lockfile).");
+            }
+
+            const lockfileRel = path.relative(repoRoot, lockfileAbs).split(path.sep).join("/");
+            const pkg = readJsonObject(path.join(workDir, "package.json"));
+            const pkgSpec = extractPnpmSpec(pkg, "package.json");
+
+            let rootSpec = { hasPmField: false, version: null };
+            const rootPkgPath = path.join(repoRoot, "package.json");
+            if (fs.existsSync(rootPkgPath)) {
+              const rootPkg = readJsonObject(rootPkgPath);
+              rootSpec = extractPnpmSpec(rootPkg, "root package.json");
+            }
+
+            if (rootSpec.version && pkgSpec.version && rootSpec.version !== pkgSpec.version) {
+              fail(`Conflicting pnpm versions between root package.json (${rootSpec.version}) and working_directory package.json (${pkgSpec.version})`);
+            }
+
+            const pnpmVersion = pkgSpec.version || rootSpec.version || fallbackVer;
+            if (!SEMVER_RE.test(pnpmVersion)) {
+              fail(`Resolved invalid pnpm version ${JSON.stringify(pnpmVersion)}`);
+            }
+
+            // Detect biome.json / biome.jsonc in working_directory, or up to workspaceRoot in workspace mode.
+            let hasBiome = false;
+            let biomeCursor = workDir;
+            const biomeStop = workspaceRoot || workDir;
+            while (true) {
+              if (fs.existsSync(path.join(biomeCursor, "biome.json")) || fs.existsSync(path.join(biomeCursor, "biome.jsonc"))) {
+                hasBiome = true;
+                break;
+              }
+              if (biomeCursor === biomeStop) break;
+              const parent = path.dirname(biomeCursor);
+              if (parent === biomeCursor) break;
+              biomeCursor = parent;
+            }
+
+            const scripts = pkg.scripts && typeof pkg.scripts === "object" && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
+            const hasTypecheck = typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0;
+            const hasTest = typeof scripts.test === "string" && scripts.test.trim().length > 0;
+            const hasBuild = typeof scripts.build === "string" && scripts.build.trim().length > 0;
+
+            const wantBiome = process.env.RUN_BIOME === "true";
+            const wantTypecheck = process.env.RUN_TYPECHECK === "true";
+            const wantTest = process.env.RUN_TEST === "true";
+            const wantBuild = process.env.RUN_BUILD === "true";
+
+            if (wantBiome && !hasBiome) warn("Biome check enabled but no biome.json or biome.jsonc found.");
+            if (wantTypecheck && !hasTypecheck) warn("Typecheck enabled but package.json has no scripts.typecheck.");
+            if (wantTest && !hasTest) warn("Tests enabled but package.json has no scripts.test.");
+            if (wantBuild && !hasBuild) warn("Build enabled but package.json has no scripts.build.");
+
+            const anyWanted = wantBiome || wantTypecheck || wantTest || wantBuild;
+            const scheduled = (wantBiome && hasBiome) || (wantTypecheck && hasTypecheck) || (wantTest && hasTest) || (wantBuild && hasBuild);
+            if (anyWanted && !scheduled) {
+              fail("Frontend quality gate found package.json but zero enabled checks (biome/typecheck/test/build) are configured.");
+            }
+
+            append("has_package", "true");
+            append("lockfile_path", lockfileRel);
+            append("root_has_package_manager", String(rootSpec.hasPmField));
+            append("pnpm_version", pnpmVersion);
+            append("has_biome", String(hasBiome));
+            append("has_typecheck", String(hasTypecheck));
+            append("has_test", String(hasTest));
+            append("has_build", String(hasBuild));
+          '
+
+      - name: Setup pnpm (from root packageManager)
+        if: steps.detect.outputs.has_package == 'true' && steps.detect.outputs.root_has_package_manager == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup pnpm (explicit version)
+        if: steps.detect.outputs.has_package == 'true' && steps.detect.outputs.root_has_package_manager != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ steps.detect.outputs.pnpm_version }}
+
+      - name: Setup Node.js
+        if: steps.detect.outputs.has_package == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: pnpm
+          cache-dependency-path: ${{ steps.detect.outputs.lockfile_path }}
+
+      - name: Install dependencies (frozen lockfile)
+        if: steps.detect.outputs.has_package == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Biome check
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_biome && steps.detect.outputs.has_biome == 'true'
+        run: pnpm exec biome check .
+
+      - name: Run TypeScript typecheck
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_typecheck && steps.detect.outputs.has_typecheck == 'true'
+        run: pnpm run typecheck
+
+      - name: Run frontend tests
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_test && steps.detect.outputs.has_test == 'true'
+        run: pnpm run test
+
+      - name: Run frontend build
+        if: steps.detect.outputs.has_package == 'true' && inputs.run_build && steps.detect.outputs.has_build == 'true'
+        run: pnpm run build
